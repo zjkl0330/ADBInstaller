@@ -255,6 +255,57 @@ public class Shim extends Application {
         }
     }
 
+    /**
+     * Root 方式安装：直接 su 执行 pm install。
+     * 文件先落到 /data/local/tmp（root 可写，system_server 可读）。
+     */
+    public static Result installViaRoot(String apkPath) {
+        Result r = new Result();
+        StringBuilder sb = new StringBuilder();
+        String remote = "/data/local/tmp/dsh_root_" + System.currentTimeMillis() + ".apk";
+        try {
+            File src = new File(apkPath);
+            if (!src.exists()) { r.raw = "文件不存在: " + apkPath; return r; }
+
+            // 1) 复制到 /data/local/tmp
+            String cp = Activation.exec("su -c \"cp '" + apkPath + "' " + remote + "\"");
+            sb.append("cp: ").append(cp == null ? "失败" : cp.trim()).append('\n');
+
+            // 2) 确认文件存在
+            String ls = Activation.exec("su -c \"ls -l " + remote + "\"");
+            if (ls == null || ls.trim().length() == 0) {
+                r.raw = sb.append("复制失败（root 未授权？）").toString();
+                r.hint = "在 root 管理器里允许本应用，或用 Shizuku / ADB。";
+                return r;
+            }
+            sb.append("远程: ").append(ls.trim()).append('\n');
+
+            // 3) 逐级尝试安装
+            String[] cmds = {
+                    "pm install -r -d " + remote,
+                    "pm install -r -d --user 0 " + remote,
+                    "pm install -r -g " + remote
+            };
+            for (String c : cmds) {
+                String out = Activation.exec("su -c \"" + c + "\"");
+                sb.append("$ su -c \"").append(c).append("\"\n")
+                  .append(out == null ? "执行失败" : out.trim()).append('\n');
+                if (out != null && out.contains("Success")) { r.ok = true; break; }
+                if (out != null && (out.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+                        || out.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE")
+                        || out.contains("INSTALL_PARSE_FAILED"))) break;
+            }
+
+            Activation.exec("su -c \"rm -f " + remote + "\"");
+            r.raw = sb.toString().trim();
+            if (!r.ok && r.hint == null) r.hint = diagnose(sb.toString());
+            return r;
+        } catch (Throwable t) {
+            r.raw = sb.append("异常: ").append(t).toString();
+            return r;
+        }
+    }
+
     public static Result uninstall(String pkg) {
         Result r = new Result();
         try {

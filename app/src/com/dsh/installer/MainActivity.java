@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -29,7 +30,10 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_APK = 1001;
 
     private TextView status;
+    private TextView overallStatus;
     private TextView log;
+    private StateCard cardShizuku, cardRoot, cardAdb;
+    private Activation.Snapshot lastSnapshot;
     private String pickedPath;
     private TextView pickedLabel;
 
@@ -37,9 +41,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         setTitle("ADB 安装器");
+        try { getActionBar().setTitle("ADB 安装器 · 激活与安装"); } catch (Throwable ignore) {}
         setContentView(buildUi());
         ensureStoragePermission();
-        autoConnect();
+        refreshActivation(true);
         handleIntentApk(getIntent());
     }
 
@@ -146,37 +151,94 @@ public class MainActivity extends Activity {
     }
 
     private View buildUi() {
+        ScrollView pageScroll = new ScrollView(this);
+        pageScroll.setBackgroundColor(Color.parseColor("#F2F3F5"));
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(12);
-        root.setPadding(pad, pad, pad, pad);
+        int pad = dp(14);
+        root.setPadding(pad, dp(6), pad, dp(24));
+        pageScroll.addView(root);
 
+        // ---------- 顶部：设备 + 总状态 ----------
         TextView dev = new TextView(this);
         dev.setText(Shim.deviceInfo());
-        dev.setTextSize(14);
-        dev.setTextColor(Color.DKGRAY);
+        dev.setTextSize(12);
+        dev.setTextColor(Color.parseColor("#5F6368"));
         root.addView(dev);
 
-        status = new TextView(this);
-        status.setText("ADB: 未连接");
-        status.setTextSize(15);
-        status.setPadding(0, dp(6), 0, dp(6));
-        root.addView(status);
+        overallStatus = new TextView(this);
+        overallStatus.setText("正在检测激活状态…");
+        overallStatus.setTextSize(16);
+        overallStatus.setTextColor(Color.parseColor("#202124"));
+        overallStatus.setPadding(0, dp(8), 0, dp(10));
+        root.addView(overallStatus);
 
-        // ---- Shizuku 模式（推荐，无需保持 adb 连接）----
-        root.addView(row(
-                btn("Shizuku 授权", new View.OnClickListener() {
+        // ---------- 三种激活方式卡片 ----------
+        TextView actTitle = new TextView(this);
+        actTitle.setText("激活方式（任选其一即可）");
+        actTitle.setTextSize(13);
+        actTitle.setTextColor(Color.parseColor("#5F6368"));
+        actTitle.setPadding(dp(2), dp(4), 0, dp(6));
+        root.addView(actTitle);
+
+        cardShizuku = buildStateCard(
+                "Shizuku", "推荐 · 授权一次长期有效",
+                "授权", new View.OnClickListener() {
                     public void onClick(View v) { shizukuAuth(); }
+                });
+
+        cardRoot = buildStateCard(
+                "Root", "已有 root 权限时无需其他工具",
+                "验证", new View.OnClickListener() {
+                    public void onClick(View v) { refreshActivation(true); }
+                });
+
+        cardAdb = buildStateCard(
+                "ADB", "需要 adbd 在 TCP 上可连",
+                "连接", new View.OnClickListener() {
+                    public void onClick(View v) { autoConnect(); }
+                });
+
+        root.addView(cardShizuku.root);
+        root.addView(cardRoot.root);
+        root.addView(cardAdb.root);
+
+        // ---------- 安装区 ----------
+        TextView instTitle = new TextView(this);
+        instTitle.setText("安装");
+        instTitle.setTextSize(13);
+        instTitle.setTextColor(Color.parseColor("#5F6368"));
+        instTitle.setPadding(dp(2), dp(16), 0, dp(6));
+        root.addView(instTitle);
+
+        pickedLabel = new TextView(this);
+        pickedLabel.setText("未选择文件");
+        pickedLabel.setTextSize(13);
+        pickedLabel.setTextColor(Color.parseColor("#5F6368"));
+        pickedLabel.setPadding(dp(2), 0, 0, dp(8));
+        root.addView(pickedLabel);
+
+        root.addView(row(
+                btn("选择 APK", new View.OnClickListener() {
+                    public void onClick(View v) { pickApk(); }
                 }),
-                btn("测试 Shell", new View.OnClickListener() {
-                    public void onClick(View v) { shizukuTest(); }
+                btn("安装", new View.OnClickListener() {
+                    public void onClick(View v) { doInstall(); }
                 })
         ));
 
-        // ---- ADB 模式（Shizuku 不可用时备用）----
+        // ---------- 其他工具 ----------
+        TextView toolTitle = new TextView(this);
+        toolTitle.setText("工具");
+        toolTitle.setTextSize(13);
+        toolTitle.setTextColor(Color.parseColor("#5F6368"));
+        toolTitle.setPadding(dp(2), dp(14), 0, dp(6));
+        root.addView(toolTitle);
+
         root.addView(row(
-                btn("连接 ADB", new View.OnClickListener() {
-                    public void onClick(View v) { autoConnect(); }
+                btn("测试 Shell", new View.OnClickListener() {
+                    public void onClick(View v) { shizukuTest(); }
                 }),
                 btn("指定端口", new View.OnClickListener() {
                     public void onClick(View v) { askPort(); }
@@ -202,22 +264,6 @@ public class MainActivity extends Activity {
         ));
 
         root.addView(row(
-                btn("选择 APK", new View.OnClickListener() {
-                    public void onClick(View v) { pickApk(); }
-                }),
-                btn("安装", new View.OnClickListener() {
-                    public void onClick(View v) { doInstall(); }
-                })
-        ));
-
-        pickedLabel = new TextView(this);
-        pickedLabel.setText("未选择文件");
-        pickedLabel.setTextSize(13);
-        pickedLabel.setTextColor(Color.DKGRAY);
-        pickedLabel.setPadding(0, dp(4), 0, dp(8));
-        root.addView(pickedLabel);
-
-        root.addView(row(
                 btn("控制台", new View.OnClickListener() {
                     public void onClick(View v) {
                         startActivity(new Intent(MainActivity.this, ShellActivity.class));
@@ -228,19 +274,180 @@ public class MainActivity extends Activity {
                 })
         ));
 
-        ScrollView sv = new ScrollView(this);
-        log = new TextView(this);
-        log.setTextSize(12);
-        log.setTypeface(android.graphics.Typeface.MONOSPACE);
-        log.setTextIsSelectable(true);
-        log.setMovementMethod(new ScrollingMovementMethod());
-        sv.addView(log);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        lp.topMargin = dp(8);
-        root.addView(sv, lp);
+        // ---------- 日志 ----------
+        TextView logTitle = new TextView(this);
+        logTitle.setText("日志");
+        logTitle.setTextSize(13);
+        logTitle.setTextColor(Color.parseColor("#5F6368"));
+        logTitle.setPadding(dp(2), dp(16), 0, dp(6));
+        root.addView(logTitle);
 
-        return root;
+        log = new TextView(this);
+        log.setTextSize(11);
+        log.setTypeface(android.graphics.Typeface.MONOSPACE);
+        log.setTextColor(Color.parseColor("#3C4043"));
+        log.setTextIsSelectable(true);
+        log.setBackgroundResource(R.drawable.bg_card);
+        log.setPadding(dp(10), dp(10), dp(10), dp(10));
+        log.setMinHeight(dp(90));
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        root.addView(log, llp);
+
+        status = overallStatus;   // 兼容旧代码里对 status 的引用
+        return pageScroll;
+    }
+
+    /** 一张激活方式的状态卡片。 */
+    private StateCard buildStateCard(String name, String subtitle,
+                                     String actionText, View.OnClickListener onAction) {
+        StateCard card = new StateCard();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card_state);
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = dp(10);
+        box.setLayoutParams(blp);
+
+        // 标题行：圆点 + 名称 + 状态标签
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        card.dot = new ImageView(this);
+        card.dot.setImageResource(R.drawable.dot_off);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dlp.rightMargin = dp(8);
+        titleRow.addView(card.dot, dlp);
+
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextSize(15);
+        title.setTextColor(Color.parseColor("#202124"));
+        titleRow.addView(title);
+
+        card.badge = new TextView(this);
+        card.badge.setText("检测中");
+        card.badge.setTextSize(11);
+        card.badge.setTextColor(Color.parseColor("#5F6368"));
+        card.badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp2.leftMargin = dp(8);
+        titleRow.addView(card.badge, blp2);
+
+        // 右侧动作按钮
+        View spacer = new View(this);
+        titleRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        card.action = new Button(this);
+        card.action.setText(actionText);
+        card.action.setAllCaps(false);
+        card.action.setTextSize(12);
+        card.action.setPadding(dp(12), 0, dp(12), 0);
+        card.action.setMinWidth(0);
+        card.action.setMinimumWidth(0);
+        card.action.setHeight(dp(32));
+        card.action.setOnClickListener(onAction);
+        titleRow.addView(card.action);
+
+        box.addView(titleRow);
+
+        // 副标题
+        TextView sub = new TextView(this);
+        sub.setText(subtitle);
+        sub.setTextSize(11);
+        sub.setTextColor(Color.parseColor("#9AA0A6"));
+        sub.setPadding(dp(18), dp(2), 0, 0);
+        box.addView(sub);
+
+        // 详情
+        card.detail = new TextView(this);
+        card.detail.setText("—");
+        card.detail.setTextSize(12);
+        card.detail.setTextColor(Color.parseColor("#5F6368"));
+        card.detail.setPadding(dp(18), dp(6), 0, 0);
+        box.addView(card.detail);
+
+        // 建议动作
+        card.hintText = new TextView(this);
+        card.hintText.setTextSize(11);
+        card.hintText.setTextColor(Color.parseColor("#F29900"));
+        card.hintText.setPadding(dp(18), dp(4), 0, 0);
+        card.hintText.setVisibility(View.GONE);
+        box.addView(card.hintText);
+
+        card.root = box;
+        return card;
+    }
+
+    /** 状态卡片持有的控件引用。 */
+    private static class StateCard {
+        LinearLayout root;
+        ImageView dot;
+        TextView badge;
+        TextView detail;
+        TextView hintText;
+        Button action;
+    }
+
+    private void applyState(StateCard card, Activation.State st, boolean isBest) {
+        if (st.usable) {
+            card.dot.setImageResource(R.drawable.dot_ok);
+            card.badge.setText(isBest ? "当前使用" : "可用");
+            card.badge.setTextColor(Color.parseColor("#1E8E3E"));
+            card.hintText.setVisibility(View.GONE);
+        } else if (st.available) {
+            card.dot.setImageResource(R.drawable.dot_warn);
+            card.badge.setText("需授权");
+            card.badge.setTextColor(Color.parseColor("#F29900"));
+            if (st.action != null && st.action.length() > 0) {
+                card.hintText.setText("→ " + st.action);
+                card.hintText.setVisibility(View.VISIBLE);
+            } else {
+                card.hintText.setVisibility(View.GONE);
+            }
+        } else {
+            card.dot.setImageResource(R.drawable.dot_off);
+            card.badge.setText("不可用");
+            card.badge.setTextColor(Color.parseColor("#9AA0A6"));
+            if (st.action != null && st.action.length() > 0) {
+                card.hintText.setText("→ " + st.action);
+                card.hintText.setVisibility(View.VISIBLE);
+            } else {
+                card.hintText.setVisibility(View.GONE);
+            }
+        }
+        card.detail.setText(st.detail == null ? "" : st.detail);
+    }
+
+    /** 探测三种激活方式并刷新界面。 */
+    private void refreshActivation(final boolean connectAdb) {
+        new Thread(new Runnable() {
+            public void run() {
+                final Activation.Snapshot snap = Activation.probe(connectAdb);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        lastSnapshot = snap;
+                        applyState(cardShizuku, snap.shizuku, snap.best == snap.shizuku);
+                        applyState(cardRoot, snap.root, snap.best == snap.root);
+                        applyState(cardAdb, snap.adb, snap.best == snap.adb);
+
+                        if (snap.anyUsable) {
+                            overallStatus.setText("✓ 已激活 · 使用 " + Activation.modeName(snap.best.mode)
+                                    + " 安装");
+                            overallStatus.setTextColor(Color.parseColor("#1E8E3E"));
+                        } else {
+                            overallStatus.setText("✗ 未激活 · 三种方式都不可用");
+                            overallStatus.setTextColor(Color.parseColor("#D93025"));
+                        }
+                    }
+                });
+            }
+        }).start();
     }
 
     private LinearLayout row(View a, View b) {
@@ -270,8 +477,8 @@ public class MainActivity extends Activity {
                 final Shim.Conn c = Shim.connectLocal(15000);
                 runOnUiThread(new Runnable() {
                     public void run() {
-                        status.setText(c.ok ? ("ADB: " + c.msg) : "ADB: 未连接");
                         append(c.msg);
+                        refreshActivation(false);
                     }
                 });
             }
@@ -346,14 +553,14 @@ public class MainActivity extends Activity {
     }
 
     private void connectSpecific(final int port) {
-        status.setText("ADB: 连接 " + port + " ...");
+        status.setText("ADB: 正在连接 " + port + " ...（若手机弹出 USB 调试授权，请勾选始终允许）");
         new Thread(new Runnable() {
             public void run() {
                 final Shim.Conn c = Shim.connectPort(port, 4000);
                 runOnUiThread(new Runnable() {
                     public void run() {
-                        status.setText(c.ok ? ("ADB: " + c.msg) : "ADB: 未连接");
                         append(c.msg);
+                        refreshActivation(false);
                     }
                 });
             }
@@ -482,23 +689,40 @@ public class MainActivity extends Activity {
         append("--- 安装 " + pickedPath + " ---");
         new Thread(new Runnable() {
             public void run() {
-                // 优先 Shizuku（无需维持 adb 连接）
-                boolean useShizuku = ShizukuSupport.isAvailable() && ShizukuSupport.hasPermission();
                 final String out;
                 final boolean ok;
                 final String hint;
 
-                if (useShizuku) {
+                // 每次安装前重新判断当前最佳通道
+                boolean shizukuOk = ShizukuSupport.isAvailable()
+                        && ShizukuSupport.hasPermission();
+                boolean rootOk = Activation.probeRootUsable();
+                boolean adbOk = Shim.adb != null && Shim.adb.isConnected();
+
+                if (shizukuOk) {
+                    append("使用 Shizuku 安装");
                     ShizukuSupport.Result r = ShizukuSupport.install(pickedPath);
                     ok = r.ok; out = r.log; hint = r.hint;
-                } else {
+                } else if (rootOk) {
+                    append("使用 Root 安装");
+                    Shim.Result r = Shim.installViaRoot(pickedPath);
+                    ok = r.ok; out = r.raw; hint = r.hint;
+                } else if (adbOk) {
+                    append("使用 ADB 安装");
                     Shim.Result r = Shim.install(pickedPath);
                     ok = r.ok; out = r.raw; hint = r.hint;
+                } else {
+                    append("没有可用的激活方式");
+                    ok = false;
+                    out = "请先在首页激活 Shizuku / Root / ADB 任一方式";
+                    hint = null;
                 }
+
                 runOnUiThread(new Runnable() {
                     public void run() {
                         append((ok ? "[成功] " : "[失败] ") + out
                                 + (hint != null ? ("\n提示: " + hint) : ""));
+                        refreshActivation(false);
                     }
                 });
             }

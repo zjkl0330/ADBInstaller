@@ -1,0 +1,28 @@
+# 构建产物
+build/
+dist/
+*.idsig
+
+# 注意：release/ 下的 APK 是有意提交的（便于直接下载）
+
+# 自动下载的依赖（体积大，构建时自动获取）
+tools/r8.jar
+tools/platform-31/
+tools/*.zip
+tools/*.aar
+
+# 签名密钥（绝不要提交）
+keys/
+*.keystore
+*.jks
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# 临时文件
+*.log
+*.tmp

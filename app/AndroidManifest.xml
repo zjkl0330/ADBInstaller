@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.dsh.installer"
+    android:versionCode="23"
+    android:versionName="7.3">
+
+    <!--
+      鸿蒙 4 / HarmonyOS 4 基线为 Android 12 (API 31)。
+      华为系的包管理对 targetSdkVersion 高于设备 API 的包会直接报
+      「与操作系统不兼容」，因此这里压到 30（Android 11），
+      并显式声明 compileSdkVersion 让安装器识别为已编译产物。
+    -->
+    <uses-sdk
+        android:minSdkVersion="21"
+        android:targetSdkVersion="30" />
+
+    <!-- 普通应用签名：安装 APK / 删除 APK -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
+    <!-- Shizuku 授权：必须声明，否则 Shizuku 不会把授权状态与 binder 交给本应用 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- 控制台与状态探测 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- 鸿蒙兼容：不声明任何 12+ 的 exported 必需属性之外的东西 -->
+    <application
+        android:name=".Shim"
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:extractNativeLibs="true"
+        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!--
+              接管 APK 打开请求。覆盖各家文件管理器/浏览器实际用到的所有形式：
+                1. VIEW       + apk mimeType   （绝大多数）
+                2. VIEW       + file/content scheme + apk 后缀
+                3. INSTALL_PACKAGE             （部分 ROM 的安装意图）
+                4. VIEW       + scheme=file, 无 mimeType（只给路径）
+            -->
+        </activity>
+
+        <!--
+          Shizuku 客户端必需：声明自己的 provider，Shizuku 服务端通过它把 binder 推给本应用。
+          authority 规则固定为 <packageName>.shizuku，缺了它 Shizuku 永远"找不到"。
+        -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.dsh.installer.shizuku"
+            android:multiprocess="false"
+            android:exported="true"
+            android:enabled="true" />
+        <!-- 注意：不能加 android:permission，否则 Shizuku 服务端(shell uid=2000)
+             无权向其推送 binder，会一直报 Permission Denial。 -->
+
+        <!-- 声明支持 Shizuku v3 协议 -->
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+        <!--
+          官方风格的安装确认界面。
+          所有 APK 打开请求都指向这里：显示图标/版本/包名/权限，
+          点「安装」后用 Shizuku 直接装完，不进系统确认流程。
+        -->
+        <activity
+            android:name=".InstallActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.apk" />
+                <data android:pathPattern=".*\\..*\\.apk" />
+            </intent-filter>
+
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.INSTALL_PACKAGE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ShellActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+    </application>
+</manifest>

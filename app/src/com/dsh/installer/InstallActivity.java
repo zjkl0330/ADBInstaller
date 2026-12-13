@@ -6,6 +6,8 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.TypedValue;
@@ -19,6 +21,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 
@@ -43,6 +46,8 @@ public class InstallActivity extends Activity {
     private ProgressBar progress;
     private Button installBtn;
     private Button cancelBtn;
+
+    private static final String APK_MIME = "application/vnd.android.package-archive";
 
     private String apkPath;
     private ApkInfo info;
@@ -74,6 +79,8 @@ public class InstallActivity extends Activity {
         }
         info = ApkInfo.from(this, apkPath);
         setContentView(buildUi());
+        // 分区存储下读不到 /sdcard 会表现为「无法解析 APK」，主动引导去授权
+        if (info.parseFailed) maybeAskAllFiles();
     }
 
     @Override
@@ -285,6 +292,24 @@ public class InstallActivity extends Activity {
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(0, dp(20), 0, dp(8));
 
+        // ---------- 交给 MT 管理器安装 ----------
+        // 有些机型/包在静默通道下有问题，但 MT 自己会中转文件、走它的安装器，
+        // 所以给用户一个直接跳过去的入口。
+        Button mtBtn = new Button(this);
+        mtBtn.setText("用 MT 管理器安装");
+        mtBtn.setAllCaps(false);
+        mtBtn.setTextSize(15);
+        mtBtn.setTextColor(Color.parseColor("#202124"));
+        mtBtn.setBackgroundResource(R.drawable.bg_btn_secondary);
+        mtBtn.setStateListAnimator(null);
+        mtBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openWithMt(); }
+        });
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        mlp.bottomMargin = dp(10);
+        root.addView(mtBtn, mlp);
+
         cancelBtn = new Button(this);
         cancelBtn.setText("取消");
         cancelBtn.setAllCaps(false);
@@ -314,6 +339,97 @@ public class InstallActivity extends Activity {
 
         root.addView(buttons);
         return scroll;
+    }
+
+    // ---------------- MT 管理器 ----------------
+
+    private static final String MT_PACKAGE = "bin.mt.plus";
+    private static final String MT_ACTIVITY = "bin.mt.plus.OpenFileActivity";
+
+    private boolean isPackageInstalled(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 把当前 APK 交给 MT 管理器。
+     * 依次尝试：MT 专用 Activity + content uri → 通用 VIEW + content uri → VIEW + file uri。
+     * content uri 需要临时授予读权限，否则 MT 打不开缓存里的文件。
+     */
+    private void openWithMt() {
+        if (apkPath == null || !new File(apkPath).exists()) {
+            toast("安装包已不存在，请重新选择");
+            return;
+        }
+
+        Uri contentUri = null;
+        try {
+            contentUri = ApkFileProvider.getUriForFile(this, getPackageName() + ".apkprovider",
+                    new File(apkPath));
+        } catch (Throwable ignore) {}
+
+        // 1) 显式点名 MT + file 路径。MT 有「所有文件访问」权限，能直接读 /sdcard，
+        //    这条路实测最稳（content:// 走 grant 反而容易被 ROM 拦）。
+        Intent direct = new Intent(Intent.ACTION_VIEW);
+        direct.setClassName(MT_PACKAGE, MT_ACTIVITY);
+        direct.setDataAndType(Uri.fromFile(new File(apkPath)), APK_MIME);
+        direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (launch(direct)) return;
+
+        // 2) 显式 MT + content uri（路径在应用私有目录时走这条）
+        if (contentUri != null) {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setClassName(MT_PACKAGE, MT_ACTIVITY);
+            i.setDataAndType(contentUri, APK_MIME);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (launch(i)) return;
+        }
+
+        // 3) 只给包名，让系统挑 MT 能处理的 Activity
+        Intent byPkg = new Intent(Intent.ACTION_VIEW);
+        byPkg.setDataAndType(Uri.fromFile(new File(apkPath)), APK_MIME);
+        byPkg.setPackage(MT_PACKAGE);
+        byPkg.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (launch(byPkg)) return;
+
+        // 4) 都不行就弹系统选择器，让用户自己挑 MT
+        Intent pick = new Intent(Intent.ACTION_VIEW);
+        Uri u = contentUri != null ? contentUri : Uri.fromFile(new File(apkPath));
+        pick.setDataAndType(u, APK_MIME);
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(pick, "选择应用打开"));
+        } catch (Throwable t) {
+            toast("无法打开 MT 管理器：" + t.getMessage());
+        }
+    }
+
+    private boolean launch(Intent i) {
+        try {
+            startActivity(i);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void toast(String msg) {
+        try { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show(); } catch (Throwable ignore) {}
+    }
+
+    /** Android 11+：没有「所有文件访问」时按路径读 APK 会失败，引导用户去开。 */
+    private void maybeAskAllFiles() {
+        try {
+            if (Build.VERSION.SDK_INT < 30) return;
+            if (Environment.isExternalStorageManager()) return;
+            Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable ignore) {}
     }
 
     private void addRow(LinearLayout parent, String key, String value) {
@@ -406,22 +522,19 @@ public class InstallActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 // 确保 Shizuku 可用（冷启动可能还没收到 binder）
-                boolean ready = ShizukuSupport.isAvailable()
-                        && ShizukuSupport.hasPermission();
-                if (!ready) {
+                // 不再强制要求 Shizuku：后面有多通道回退。
+                // 只在 Shizuku 看起来可用但需要授权时，尝试拉一次 binder。
+                if (!ShizukuSupport.isUsable() && ShizukuSupport.isAvailable()) {
                     ShizukuSupport.requestBinderFromShizuku();
                     try { Thread.sleep(900); } catch (Throwable ignore) {}
-                    ready = ShizukuSupport.isAvailable() && ShizukuSupport.hasPermission();
-                }
-
-                if (!ready) {
-                    showFailure("需要先用 Shizuku 授权\n请回到主界面点「Shizuku 授权」允许一次，再重试。");
-                    return;
                 }
 
                 setProgress(35, "正在安装…");
 
-                ShizukuSupport.Result r = ShizukuSupport.install(apkPath);
+                // 三通道回退：Shizuku → Root → ADB。
+                // 之前只走 Shizuku，一旦它的后端服务死掉，binder 调用会永久阻塞，
+                // 界面就永远停在「正在安装…」。这里每条通道都加硬超时。
+                InstallOutcome r = installWithFallback();
 
                 if (r.ok) {
                     setProgress(100, "安装成功");
@@ -439,6 +552,129 @@ public class InstallActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** 一次安装尝试的结果，屏蔽各通道 Result 类型差异。 */
+    private static final class InstallOutcome {
+        boolean ok;
+        String log;
+        String hint;
+    }
+
+    /** 单条通道最多等多久（毫秒）。Shizuku 的 binder 死掉时不会自己返回。 */
+    private static final int CHANNEL_TIMEOUT_MS = 90_000;
+
+    /**
+     * 依次尝试 Shizuku / Root / ADB，任一成功即停。
+     * 每条通道放进独立线程并限时等待，超时就切下一条——这样「正在安装…」不会无限转。
+     */
+    private InstallOutcome installWithFallback() {
+        StringBuilder trace = new StringBuilder();
+        InstallOutcome last = new InstallOutcome();
+
+        boolean shizukuOk = ShizukuSupport.isUsable();
+        boolean rootOk = Activation.probeRootUsable();
+        boolean adbOk = Shim.adb != null && Shim.adb.isConnected();
+
+        if (!shizukuOk && !rootOk && !adbOk) {
+            last.log = "没有可用的安装通道";
+            last.hint = "请先在主界面激活 Shizuku / Root / ADB 任一方式。";
+            return last;
+        }
+
+        if (shizukuOk) {
+            setProgress(40, "正在通过 Shizuku 安装…");
+            last = runChannel("Shizuku", trace, new Channel() {
+                public InstallOutcome run() {
+                    ShizukuSupport.Result r = ShizukuSupport.install(apkPath);
+                    InstallOutcome o = new InstallOutcome();
+                    o.ok = r.ok; o.log = r.log; o.hint = r.hint;
+                    return o;
+                }
+            });
+            if (last.ok) return last;
+            trace.append("Shizuku 通道未成功，尝试下一条\n");
+        }
+
+        if (rootOk) {
+            setProgress(55, "正在通过 Root 安装…");
+            last = runChannel("Root", trace, new Channel() {
+                public InstallOutcome run() {
+                    Shim.Result r = Shim.installViaRoot(apkPath);
+                    InstallOutcome o = new InstallOutcome();
+                    o.ok = r.ok; o.log = r.raw; o.hint = r.hint;
+                    return o;
+                }
+            });
+            if (last.ok) return last;
+            trace.append("Root 通道未成功，尝试下一条\n");
+        }
+
+        if (adbOk) {
+            setProgress(70, "正在通过 ADB 安装…");
+            last = runChannel("ADB", trace, new Channel() {
+                public InstallOutcome run() {
+                    Shim.Result r = Shim.install(apkPath);
+                    InstallOutcome o = new InstallOutcome();
+                    o.ok = r.ok; o.log = r.raw; o.hint = r.hint;
+                    return o;
+                }
+            });
+            if (last.ok) return last;
+        }
+
+        // 全都没成：把每段明细带上，方便定位
+        last.log = (last.log == null ? "" : last.log) + "\n--- 通道明细 ---\n" + trace;
+        return last;
+    }
+
+    private interface Channel { InstallOutcome run(); }
+
+    /** 在独立线程里跑一条通道，超时返回失败而不是一直挂着。 */
+    private InstallOutcome runChannel(String name, final StringBuilder trace, final Channel body) {
+        final Object lock = new Object();
+        final InstallOutcome[] box = new InstallOutcome[1];
+        final boolean[] done = new boolean[1];
+
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                InstallOutcome o;
+                try {
+                    o = body.run();
+                } catch (Throwable e) {
+                    o = new InstallOutcome();
+                    o.log = e.getClass().getSimpleName() + ": " + e.getMessage();
+                }
+                synchronized (lock) {
+                    box[0] = o;
+                    done[0] = true;
+                    lock.notifyAll();
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+
+        long deadline = System.currentTimeMillis() + CHANNEL_TIMEOUT_MS;
+        synchronized (lock) {
+            while (!done[0]) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) break;
+                try { lock.wait(left); } catch (InterruptedException e) { break; }
+            }
+        }
+        trace.append("[").append(name).append("] ");
+        if (!done[0]) {
+            trace.append("超时 ").append(CHANNEL_TIMEOUT_MS / 1000).append(" 秒未返回\n");
+            InstallOutcome o = new InstallOutcome();
+            o.ok = false;
+            o.log = name + " 通道超过 " + (CHANNEL_TIMEOUT_MS / 1000) + " 秒无响应";
+            o.hint = "该通道可能已失效，已自动切换其它通道。";
+            return o;
+        }
+        InstallOutcome got = box[0];
+        trace.append(got != null && got.ok ? "成功\n" : "失败\n");
+        return got == null ? new InstallOutcome() : got;
     }
 
     private void setProgress(final int pct, final String text) {

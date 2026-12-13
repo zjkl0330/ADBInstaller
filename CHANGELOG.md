@@ -2,6 +2,37 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [8.6] - 2025-12-13
+
+### 新增
+- 安装界面加入「用 MT 管理器安装」按钮，一键把 APK 交给 MT 管理器
+  （`bin.mt.plus`），静默通道全部失败时也有可用出路
+- 自写 `ApkFileProvider`（不依赖 AndroidX），以 `content://` 形式把 APK
+  临时授权给其它应用读取，只按登记过的 token 反查，不接受路径拼接
+
+### 修复
+- **安装卡在「正在安装…」不动**：`InstallActivity` 原来只走 Shizuku 单通道，
+  Shizuku 服务被杀后 binder 仍在、调用永久阻塞，界面永不结束
+  - 新增 `ShizukuSupport.probeAlive()`，限时线程里发一次 `getVersion()` 探测活性
+  - 新增 `isUsable()` = 有 binder + 活性探测通过 + 有授权
+  - `InstallActivity` 改为 Shizuku → Root → ADB 三通道回退，每通道 90 秒看门狗
+- **「无法解析 APK（文件损坏）」**：`targetSdk=30` 进分区存储后
+  `READ_EXTERNAL_STORAGE` 读不到 `/sdcard` 任意 APK
+  - 声明 `MANAGE_EXTERNAL_STORAGE`，解析失败时自动跳授权页
+- **MT 按钮变灰点不动**：Android 11 包可见性限制导致 `getPackageInfo` 抛
+  `NameNotFound`，误判成「没装 MT」
+  - manifest 加 `<queries>` 声明 `bin.mt.plus`
+- `/sdcard` 上的 APK 直接 `pm install` 必失败（`system_server` 对 fuse 无读权限），
+  统一先 `cp` 到 `/data/local/tmp` 再装
+
+### 说明
+签名沿用 `keys/dsh.keystore`，可直接覆盖安装升级，无需卸载。
+
+## [8.3] - 2025-12-05
+
+### 说明
+与 7.3 同源，版本号对齐 dist 发布节奏。
+
 ## [7.3] - 2025-12-05
 
 ### 新增

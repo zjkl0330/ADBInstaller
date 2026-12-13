@@ -24,7 +24,7 @@ AJ="$PLATFORM_DIR/android.jar"
 SHIZUKU_JAR="tools/lib/shizuku-aidl.jar"
 
 # 签名密钥（首次运行自动生成；换成你自己的可以用自己的 keystore）
-KS="keys/release.keystore"
+KS="keys/dsh.keystore"
 KS_PASS="${KS_PASS:-dsh123456}"
 KS_ALIAS="${KS_ALIAS:-dsh}"
 

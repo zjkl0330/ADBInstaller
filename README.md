@@ -19,6 +19,7 @@
 | 点「安装」后 | 再确认 / 可能要求账户密码 | **直接装完**，无二次确认 |
 | 换机 / 批量部署 | 每次都要手点 | 授权一次后全自动 |
 | 安装失败原因 | `INSTALL_FAILED_xxx` 英文码 | 中文摘要 + 原始日志 |
+| 静默通道全挂了 | 只能换工具手动装 | 一键「用 MT 管理器安装」转交 |
 
 ---
 
@@ -238,6 +239,15 @@ BT=/path/to/build-tools/34.0.0 ./build.sh
 | `IllegalStateException: multiprocess must be false` | `ShizukuProvider` 强制要求 | 设 `false` |
 | `BadParcelableException: BinderContainer` | 缺 `moe.shizuku.api.BinderContainer` | 补进 dex |
 | `asInterface()` 运行时崩 | 只打了 `$Stub`，漏了 `$Stub$Proxy` | 整个 stub jar 解包并入 `classes/` |
+
+### 安装卡死 / 按钮失效（v8.6 实测）
+
+| 现象 | 原因 | 修复 |
+|---|---|---|
+| 点「安装」后进度条停在 35%，一直「正在安装…」，永不结束 | `InstallActivity` 只走 Shizuku 单通道；服务被杀后 binder 仍在（App 自己注册的 `ShizukuProvider` 还能拿到），对着死 binder 调用**永久阻塞** | 加 `probeAlive()` 限时活性探测 + `isUsable()`；改为 Shizuku → Root → ADB 三通道回退，每通道 90 秒看门狗 |
+| 界面显示「无法解析 APK（文件损坏）」，但文件是好的 | `targetSdk=30` 进分区存储，`READ_EXTERNAL_STORAGE` 读不到 `/sdcard` 任意 APK | 声明并申请 `MANAGE_EXTERNAL_STORAGE`，解析失败自动跳授权页 |
+| 「用 MT 管理器安装」按钮是灰色，点了没反应 | Android 11 包可见性：`getPackageInfo("bin.mt.plus")` 抛 `NameNotFound`，被误判成「没装 MT」 | manifest 加 `<queries>` 声明 `bin.mt.plus` |
+| `content://` 交给 MT 时读取被拒 | 缓存目录里的文件外部读不到 | 自写 `ApkFileProvider`（不依赖 AndroidX），一次性 token 登记，只读打开 |
 
 ### ADB 协议（备用通道）
 

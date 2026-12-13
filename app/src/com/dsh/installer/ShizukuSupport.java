@@ -68,6 +68,44 @@ public final class ShizukuSupport {
 
     public static boolean isAvailable() { return service() != null; }
 
+    /**
+     * 真活性探测：拿到 binder 不代表服务还活着。Shizuku 服务被杀掉后，
+     * 本地缓存的 binder / provider 仍可能返回对象，此时发起调用会永久阻塞，
+     * 界面就一直停在「正在安装…」。这里在限时线程里发一次最轻的调用验证。
+     */
+    public static boolean probeAlive(int timeoutMs) {
+        final IShizukuService s = service();
+        if (s == null) return false;
+        final Object lock = new Object();
+        final boolean[] ok = new boolean[1];
+        final boolean[] done = new boolean[1];
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                boolean alive = false;
+                try { alive = s.getVersion() > 0; } catch (Throwable ignore) {}
+                synchronized (lock) { ok[0] = alive; done[0] = true; lock.notifyAll(); }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (lock) {
+            while (!done[0]) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) break;
+                try { lock.wait(left); } catch (InterruptedException e) { break; }
+            }
+        }
+        return done[0] && ok[0];
+    }
+
+    /** 真正可用于安装：有 binder、有授权、且服务在限定时间内有应答。 */
+    public static boolean isUsable() {
+        if (!isAvailable()) return false;
+        if (!probeAlive(1500)) return false;
+        return hasPermission();
+    }
+
     private static IBinder serviceManagerGet(String name) {
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
@@ -300,6 +338,12 @@ public final class ShizukuSupport {
             if (!isAvailable()) {
                 r.log = "Shizuku 服务未就绪\n" + diagnose();
                 r.hint = "确认 Shizuku 已启动（应用内显示「服务运行中」）。";
+                return r;
+            }
+            // binder 存在但服务已死时会永久阻塞，先做限时活性探测，快速失败好让上层切通道
+            if (!probeAlive(1500)) {
+                r.log = "Shizuku 服务无响应（binder 在但服务已停止）";
+                r.hint = "请重新启动 Shizuku 服务，或改用 Root / ADB 通道。";
                 return r;
             }
             if (!hasPermission()) {

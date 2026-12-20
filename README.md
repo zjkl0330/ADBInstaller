@@ -249,6 +249,16 @@ BT=/path/to/build-tools/34.0.0 ./build.sh
 | 「用 MT 管理器安装」按钮是灰色，点了没反应 | Android 11 包可见性：`getPackageInfo("bin.mt.plus")` 抛 `NameNotFound`，被误判成「没装 MT」 | manifest 加 `<queries>` 声明 `bin.mt.plus` |
 | `content://` 交给 MT 时读取被拒 | 缓存目录里的文件外部读不到 | 自写 `ApkFileProvider`（不依赖 AndroidX），一次性 token 登记，只读打开 |
 
+### 大 APK 卡住（v9.0 实测，128 MB 从 4 分钟降到 1 秒）
+
+| 现象 | 原因 | 修复 |
+|---|---|---|
+| 小包能装，几十 MB 以上的包卡死不动 | `writeStream()` 发 `WRTE` 用 `nextLocalId` 现分配 id（不是本通道 localId），且**从不读回对端 `OKAY`**；adbd 流控窗口占满后双向永久互等 | 新增 `awaitWriteAck()` 逐包等回执，忽略其它通道 `OKAY`，遇 `CLSE` 抛出；分块提到 `MAX_DATA` |
+| Shizuku/ADB 通道装大包要几分钟 | 明明能 `cp`（shell 身份 130 MB 仅 0.2 秒），却走 base64 分块（实测 409 KB/s），同一个包 4 分钟以上 | 无条件先试 `cp` 并校验字节数，一致就直接用；失败才回退分块 |
+| `cp` 完成后还继续推一遍 | 少了 `copied` 守卫 | 补 `if (!copied)` |
+| 几百 MB 的包被当成「无响应」切走 | 超时固定 90 秒，dex2oat 就要几分钟 | `channelTimeoutMs()`：基础 90 秒 + 每 MB 1.5 秒，上限 30 分钟 |
+| 安装中「取消」点了没反应 | 开始安装时 `setEnabled(false)`，且只调 `finish()` | 保持可用，置 `cancelRequested` 立即中断，等待循环 500 ms 分段醒 |
+
 ### ADB 协议（备用通道）
 
 | 现象 | 原因 |

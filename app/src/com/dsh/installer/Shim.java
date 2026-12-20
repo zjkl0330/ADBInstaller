@@ -162,7 +162,23 @@ public class Shim extends Application {
                 return r;
             }
             remote = "/data/local/tmp/dsh_" + System.currentTimeMillis() + ".apk";
-            adb.push(src.getAbsolutePath(), remote);
+
+            // 先让 shell 自己 cp：同一个 /data/local/tmp 起步，shell 有 sdcard_rw，
+            // 130 MB 实测 0.2 秒。只有 cp 不到（本地路径 shell 看不见）才走 adb push。
+            boolean staged = false;
+            {
+                String cpOut = adb.shell("cp \"" + src.getAbsolutePath() + "\" \"" + remote
+                        + "\" 2>&1; stat -c %s \"" + remote + "\" 2>/dev/null");
+                String digits = cpOut.replaceAll("[^0-9]", "");
+                if (!digits.isEmpty()) {
+                    try {
+                        staged = Long.parseLong(digits) == src.length();
+                    } catch (NumberFormatException ignore) {}
+                }
+            }
+            if (!staged) {
+                adb.push(src.getAbsolutePath(), remote);
+            }
 
             StringBuilder trace = new StringBuilder();
 

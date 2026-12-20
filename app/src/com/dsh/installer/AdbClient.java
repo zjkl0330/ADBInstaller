@@ -162,10 +162,11 @@ public class AdbClient {
         req.write("SEND".getBytes("US-ASCII"));
         writeIntLE(req, pathBytes.length);
         req.write(pathBytes);
-        writeStream(req.toByteArray(), remoteId);
+        writeStream(req.toByteArray(), localId, remoteId);
 
-        // DATA 分块
-        byte[] buf = new byte[64 * 1024];
+        // DATA 分块：按 MAX_DATA 切，减少往返次数。
+        // 每包都要等一次 OKAY，碎包会让大文件的往返次数翻几倍。
+        byte[] buf = new byte[MAX_DATA];
         int n;
         long total = 0;
         while ((n = fis.read(buf)) > 0) {
@@ -175,7 +176,7 @@ public class AdbClient {
             d.write("DATA".getBytes("US-ASCII"));
             writeIntLE(d, n);
             d.write(part);
-            writeStream(d.toByteArray(), remoteId);
+            writeStream(d.toByteArray(), localId, remoteId);
             total += n;
         }
         fis.close();
@@ -183,7 +184,7 @@ public class AdbClient {
         ByteArrayOutputStream done = new ByteArrayOutputStream();
         done.write("DONE".getBytes("US-ASCII"));
         writeIntLE(done, 0);
-        writeStream(done.toByteArray(), remoteId);
+        writeStream(done.toByteArray(), localId, remoteId);
 
         // 响应：4字节 tag + 4字节小端长度 + 消息体
         byte[] hdr = cr.read(8);
@@ -211,16 +212,58 @@ public class AdbClient {
         throw new IOException("等待通道 OKAY 超时");
     }
 
-    /** 把一段字节按 WRTE 包写入指定通道，并回执对端的 OKAY。 */
-    private void writeStream(byte[] payload, int remoteId) throws IOException {
-        // arg0 = 本端 id，arg1 = 远端 id
+    /**
+     * 把一段字节按 WRTE 包写入指定通道，并且**逐包等待对端 OKAY**。
+     *
+     * 这两点都必须做对，否则大文件必卡死：
+     *
+     *   1. arg0 必须是本通道的 localId（OPEN 时用的那个），不能拿
+     *      nextLocalId 现分配一个 —— 那是给新通道发号用的，用它发 WRTE
+     *      会让 adbd 认不出这条通道，把数据丢进未知通道。
+     *
+     *   2. 每发一个 WRTE 都要读回一个 OKAY 才能发下一个。adbd 有流控窗口，
+     *      只发不收会把窗口占满；之后双方一个等数据、一个等确认，永久互等。
+     *      小文件（几 MB）常常刚好塞进缓冲看不出来，包一大就必然卡住 ——
+     *      这正是「小包能装、大包卡住」的直接原因。
+     *
+     * @param localId  本端通道 id（与 OPEN 时一致）
+     * @param remoteId 对端通道 id（OPEN 的 OKAY 里给出的）
+     */
+    private void writeStream(byte[] payload, int localId, int remoteId) throws IOException {
         int off = 0;
         while (off < payload.length) {
             int n = Math.min(MAX_DATA, payload.length - off);
             byte[] part = new byte[n];
             System.arraycopy(payload, off, part, 0, n);
-            send(A_WRTE, nextLocalId, remoteId, part);
+            send(A_WRTE, localId, remoteId, part);
+            awaitWriteAck(localId, remoteId);
             off += n;
+        }
+    }
+
+    /**
+     * 等这一包 WRTE 的 OKAY 回执。
+     *
+     * 期间可能插进别的通道的消息（比如并发的 shell 会话），不能直接当成
+     * 当前通道的回执吞掉：非本通道的 OKAY 忽略，WRTE 照常回 OKAY 后跳过，
+     * CLSE 说明通道没了要立刻抛出。
+     */
+    private void awaitWriteAck(int localId, int remoteId) throws IOException {
+        while (true) {
+            Pkt p = readPkt();
+            if (p.cmd == A_OKAY) {
+                // arg1 是对端认的 local-id；匹配当前通道才算本包的回执
+                if (p.arg1 == localId || p.arg0 == remoteId) return;
+                continue;
+            }
+            if (p.cmd == A_WRTE) {
+                // 别的通道发来的数据，回执后忽略（sync 通道下不该出现）
+                try { send(A_OKAY, p.arg0, p.arg1, new byte[0]); } catch (IOException ignore) {}
+                continue;
+            }
+            if (p.cmd == A_CLSE) {
+                throw new IOException("写入过程中通道被关闭");
+            }
         }
     }
 

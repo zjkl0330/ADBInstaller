@@ -52,6 +52,8 @@ public class InstallActivity extends Activity {
     private String apkPath;
     private ApkInfo info;
     private boolean installing;
+    /** 用户点了取消；各通道的循环会检查它并尽早收尾。 */
+    private volatile boolean cancelRequested;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -318,7 +320,18 @@ public class InstallActivity extends Activity {
         cancelBtn.setBackgroundResource(R.drawable.bg_btn_secondary);
         cancelBtn.setStateListAnimator(null);
         cancelBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { finish(); }
+            public void onClick(View v) {
+                // 安装期间点取消要真的停下，不能只是关掉界面。
+                // 以前这里只有 finish()，且按钮在安装开始时被禁用，
+                // 用户看到的是「点了没反应」。
+                if (installing) {
+                    cancelRequested = true;
+                    statusText.setText("正在取消…");
+                    cancelBtn.setEnabled(false);
+                    return;
+                }
+                finish();
+            }
         });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         clp.rightMargin = dp(10);
@@ -512,7 +525,8 @@ public class InstallActivity extends Activity {
         if (installing) return;
         installing = true;
         installBtn.setEnabled(false);
-        cancelBtn.setEnabled(false);
+        cancelBtn.setEnabled(true);   // 大包装很久，必须留一条退路
+        cancelRequested = false;
         installBtn.setText("正在安装…");
         progress.setVisibility(View.VISIBLE);
         statusText.setVisibility(View.VISIBLE);
@@ -561,8 +575,28 @@ public class InstallActivity extends Activity {
         String hint;
     }
 
-    /** 单条通道最多等多久（毫秒）。Shizuku 的 binder 死掉时不会自己返回。 */
+    /** 单条通道的基础等待时间（毫秒）。Shizuku 的 binder 死掉时不会自己返回。 */
     private static final int CHANNEL_TIMEOUT_MS = 90_000;
+
+    /**
+     * 按 APK 体积放大超时。
+     *
+     * 固定 90 秒只够装几十 MB：几百 MB 的包装机（dex2oat）本身就要几分钟，
+     * 推送也要时间。以前统一 90 秒，大包必然被当成「无响应」切走，
+     * 用户看到的就是一直卡着最后失败。
+     *
+     * 估算方式：基础 90 秒 + 每 MB 1.5 秒，上限 30 分钟。
+     * 291 MB 约 90 + 437 = 527 秒，足够装完。
+     */
+    private static int channelTimeoutMs(String apkPath) {
+        long base = CHANNEL_TIMEOUT_MS;
+        try {
+            long size = new java.io.File(apkPath).length();
+            long mb = Math.max(0, size / (1024L * 1024L));
+            base += mb * 1500L;
+        } catch (Throwable ignore) {}
+        return (int) Math.min(base, 30L * 60L * 1000L);
+    }
 
     /**
      * 依次尝试 Shizuku / Root / ADB，任一成功即停。
@@ -655,20 +689,31 @@ public class InstallActivity extends Activity {
         t.setDaemon(true);
         t.start();
 
-        long deadline = System.currentTimeMillis() + CHANNEL_TIMEOUT_MS;
+        final int budget = channelTimeoutMs(apkPath);
+        long deadline = System.currentTimeMillis() + budget;
         synchronized (lock) {
             while (!done[0]) {
+                // 用户点了取消就立刻收尾，不必耗到超时
+                if (cancelRequested) {
+                    trace.append("已取消\n");
+                    InstallOutcome o = new InstallOutcome();
+                    o.ok = false;
+                    o.log = "已取消";
+                    o.hint = "安装已中断，可重新点安装。";
+                    return o;
+                }
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) break;
-                try { lock.wait(left); } catch (InterruptedException e) { break; }
+                // 分段等，才能在取消时及时醒过来
+                try { lock.wait(Math.min(left, 500)); } catch (InterruptedException e) { break; }
             }
         }
         trace.append("[").append(name).append("] ");
         if (!done[0]) {
-            trace.append("超时 ").append(CHANNEL_TIMEOUT_MS / 1000).append(" 秒未返回\n");
+            trace.append("超时 ").append(budget / 1000).append(" 秒未返回\n");
             InstallOutcome o = new InstallOutcome();
             o.ok = false;
-            o.log = name + " 通道超过 " + (CHANNEL_TIMEOUT_MS / 1000) + " 秒无响应";
+            o.log = name + " 通道超过 " + (budget / 1000) + " 秒无响应";
             o.hint = "该通道可能已失效，已自动切换其它通道。";
             return o;
         }

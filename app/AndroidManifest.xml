@@ -2,8 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     package="com.dsh.installer"
-    android:versionCode="30"
-    android:versionName="8.6">
+    android:versionCode="34"
+    android:versionName="9.0">
 
     <!--
       鸿蒙 4 / HarmonyOS 4 基线为 Android 12 (API 31)。

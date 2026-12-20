@@ -354,9 +354,32 @@ public final class ShizukuSupport {
             File apk = new File(apkPath);
             if (!apk.exists()) { r.log = "文件不存在: " + apkPath; return r; }
 
+            // 优先直接用 shell 身份 cp。
+            //
+            // shell 有 sdcard_rw，cp 一个 130 MB 的包只要 0.2 秒；而下面那段
+            // base64 分块推送实测只有约 400 KB/s，同样的包要 4 分钟以上。
+            // 两者差三个数量级，所以不管本地能不能读，都先试 cp。
+            // （以前只在「本地读不到」时才 cp，导致 /sdcard 里的包永远走慢路径。）
+            boolean copied = false;
+            {
+                String staged = "/data/local/tmp/dsh_stage_" + System.currentTimeMillis() + ".apk";
+                Exec cp = shell("cp '" + apkPath + "' " + staged + " 2>&1");
+                Exec szc = shell("stat -c %s " + staged + " 2>/dev/null");
+                String sd = szc.out.replaceAll("[^0-9]", "");
+                long got = sd.isEmpty() ? -1 : Long.parseLong(sd);
+                if (got == apk.length()) {
+                    sb.append("cp 成功: ").append(got).append(" bytes\n");
+                    remote = staged;
+                    copied = true;
+                } else {
+                    sb.append("cp 未成功(size=").append(got).append(")，回退分块推送\n");
+                    try { shell("rm -f " + staged); } catch (Throwable ignore) {}
+                }
+            }
+
             // 本地读不到（/sdcard 无权限）时，用 shell 权限复制到 shell 可读处
             boolean localReadable = apk.canRead();
-            if (!localReadable) {
+            if (!copied && !localReadable) {
                 sb.append("本地无读权限，改用 shell 身份读取\n");
                 // shell 有 sdcard_rw，可以自己 cp
                 String staged = "/data/local/tmp/dsh_stage_" + System.currentTimeMillis() + ".apk";
@@ -384,24 +407,29 @@ public final class ShizukuSupport {
                 return r;
             }
 
-            // 分块写入远程文件
-            FileInputStream fis = new FileInputStream(apk);
-            byte[] buf = new byte[48 * 1024];
-            int n;
-            long total = 0;
-            boolean first = true;
-            while ((n = fis.read(buf)) > 0) {
-                byte[] part = new byte[n];
-                System.arraycopy(buf, 0, part, 0, n);
-                String b64 = android.util.Base64.encodeToString(part, android.util.Base64.NO_WRAP);
-                String redir = first ? ">" : ">>";
-                first = false;
-                Exec w = shell("echo '" + b64 + "' | base64 -d " + redir + " " + remote);
-                if (!w.ok) { sb.append("写入失败: ").append(w.out).append('\n'); break; }
-                total += n;
+            // 分块写入远程文件：cp 已成功就不必再推一遍。
+            // （曾经少了这个判断，cp 完成后又老老实实推了一份，白等 4 分钟）
+            if (!copied) {
+                FileInputStream fis = new FileInputStream(apk);
+                byte[] buf = new byte[48 * 1024];
+                int n;
+                long total = 0;
+                boolean first = true;
+                while ((n = fis.read(buf)) > 0) {
+                    byte[] part = new byte[n];
+                    System.arraycopy(buf, 0, part, 0, n);
+                    String b64 = android.util.Base64.encodeToString(part, android.util.Base64.NO_WRAP);
+                    String redir = first ? ">" : ">>";
+                    first = false;
+                    Exec w = shell("echo '" + b64 + "' | base64 -d " + redir + " " + remote);
+                    if (!w.ok) { sb.append("写入失败: ").append(w.out).append('\n'); break; }
+                    total += n;
+                }
+                fis.close();
+                sb.append("pushed ").append(total).append(" bytes\n");
+            } else {
+                sb.append("跳过分块推送（已用 cp 就位）\n");
             }
-            fis.close();
-            sb.append("pushed ").append(total).append(" bytes\n");
 
             Exec sz = shell("stat -c %s " + remote + " 2>/dev/null || wc -c < " + remote);
             sb.append("remote size: ").append(sz.out).append('\n');
